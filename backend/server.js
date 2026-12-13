@@ -1,4 +1,5 @@
 const { initRedis, getCache, setCache, invalidateCache } = require('./redisClient');
+const { initRabbitMQ, publishReservationEvent } = require('./rabbitClient');
 const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
@@ -513,6 +514,22 @@ app.post('/api/reservations', async (req, res) => {
       ]
     );
     await invalidateCache(MOTORCYCLES_CACHE_KEY);
+
+    await publishReservationEvent('reservation.created', {
+      reservationId: r.id,
+      customerName: r.customerName || r.customer_name,
+      email: r.email || r.customer_email,
+      motorcycle: r.motorcycle || r.motorcycle_name,
+      plateNumber: r.plateNumber || r.plate_number,
+      pickupDate: r.pickupDate || r.pickup_date,
+      returnDate: r.returnDate || r.return_date,
+      totalAmount: r.totalAmount ?? r.total_amount,
+      depositAmount: r.securityDeposit ?? r.security_deposit,
+      paymentMethod: r.paymentMethod || r.payment_method,
+      status: r.status || 'Pending',
+      simulateFailure: Boolean(r.simulateFailure),
+    });
+
     res.status(201).json({ message: 'Reservation saved to database', id: r.id });
   } catch (err) {
     console.error('POST /api/reservations error:', err);
@@ -626,6 +643,7 @@ app.post('/api/gps/ping', async (req, res) => {
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, async () => {
   await initRedis();
+  await initRabbitMQ();
   await ensureUsersTable();
   await seedMotorcyclesIfEmpty();
   console.log(`CatarmanMoto API running on port ${PORT}`);
