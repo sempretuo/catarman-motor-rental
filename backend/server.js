@@ -1,3 +1,4 @@
+require('dotenv').config();
 const { initRedis, getCache, setCache, invalidateCache } = require('./redisClient');
 const { initRabbitMQ, publishReservationEvent } = require('./rabbitClient');
 const express = require('express');
