@@ -1,3 +1,4 @@
+const { initRedis, getCache, setCache, invalidateCache } = require('./redisClient');
 const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
@@ -5,6 +6,8 @@ const mysql = require('mysql2/promise');
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
+
+const MOTORCYCLES_CACHE_KEY = 'motorcycles:all';
 
 const useSsl =
   process.env.DB_SSL === 'true' ||
@@ -111,6 +114,7 @@ async function seedMotorcyclesIfEmpty() {
         [DEFAULT_MOTORCYCLES]
       );
       console.log('Seeded default motorcycles into catarman_moto_db');
+      await invalidateCache(MOTORCYCLES_CACHE_KEY);
     }
   } catch (err) {
     console.warn('Could not seed motorcycles yet (check DB/table):', err.message);
@@ -380,7 +384,15 @@ app.post('/api/contact', async (req, res) => {
 
 app.get('/api/motorcycles', async (req, res) => {
   try {
+    const cached = await getCache(MOTORCYCLES_CACHE_KEY);
+    if (cached) {
+      res.set('X-Cache', 'HIT');
+      return res.json(cached);
+    }
+
     const [rows] = await pool.query('SELECT * FROM motorcycles ORDER BY id ASC');
+    await setCache(MOTORCYCLES_CACHE_KEY, rows, 120);
+    res.set('X-Cache', 'MISS');
     res.json(rows);
   } catch (err) {
     console.error('GET /api/motorcycles error:', err);
@@ -409,6 +421,7 @@ app.post('/api/motorcycles', async (req, res) => {
         b.gpsDeviceId || null,
       ]
     );
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.status(201).json({ message: 'Motorcycle added' });
   } catch (err) {
     console.error('POST /api/motorcycles error:', err);
@@ -438,6 +451,7 @@ app.patch('/api/motorcycles/:id', async (req, res) => {
       await pool.query(`UPDATE motorcycles SET ${fields.join(', ')} WHERE id = ?`, values);
     }
 
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.json({ message: 'Motorcycle updated', id });
   } catch (err) {
     console.error('PATCH /api/motorcycles/:id error:', err);
@@ -448,6 +462,7 @@ app.patch('/api/motorcycles/:id', async (req, res) => {
 app.delete('/api/motorcycles/:id', async (req, res) => {
   try {
     await pool.query('DELETE FROM motorcycles WHERE id = ?', [req.params.id]);
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.json({ message: 'Motorcycle deleted' });
   } catch (err) {
     console.error('DELETE /api/motorcycles/:id error:', err);
@@ -497,6 +512,7 @@ app.post('/api/reservations', async (req, res) => {
         r.notes || '',
       ]
     );
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.status(201).json({ message: 'Reservation saved to database', id: r.id });
   } catch (err) {
     console.error('POST /api/reservations error:', err);
@@ -542,6 +558,7 @@ app.patch('/api/reservations/:id', async (req, res) => {
       );
     }
 
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.json({ message: 'Reservation updated', id });
   } catch (err) {
     console.error('PATCH /api/reservations/:id error:', err);
@@ -552,6 +569,7 @@ app.patch('/api/reservations/:id', async (req, res) => {
 app.delete('/api/reservations', async (req, res) => {
   try {
     await pool.query('DELETE FROM reservations');
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.json({ message: 'All reservations cleared' });
   } catch (err) {
     console.error('DELETE /api/reservations error:', err);
@@ -597,6 +615,7 @@ app.post('/api/gps/ping', async (req, res) => {
       [motorcycleId, reservationId || null, latitude, longitude, speedKmh || 0, locationLabel]
     );
 
+    await invalidateCache(MOTORCYCLES_CACHE_KEY);
     res.status(201).json({ message: 'GPS telemetry logged' });
   } catch (err) {
     console.error('POST /api/gps/ping error:', err);
@@ -606,6 +625,7 @@ app.post('/api/gps/ping', async (req, res) => {
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, async () => {
+  await initRedis();
   await ensureUsersTable();
   await seedMotorcyclesIfEmpty();
   console.log(`CatarmanMoto API running on port ${PORT}`);
