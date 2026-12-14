@@ -1,13 +1,13 @@
 const handleFinalSubmit = async () => {
     const reservationId = `RES-${Math.floor(100 + Math.random() * 900)}`;
     const systemRef = `CMR-${Math.floor(100000 + Math.random() * 900000)}`;
-    const plateNumber = (selectedBike.plateNumber || selectedBike.plate_number || 'N/A').toUpperCase();
+    const plateNumber = (selectedBike?.plateNumber || selectedBike?.plate_number || 'N/A').toUpperCase();
     const cleanGcashRef = paymentMethod === 'GCash' ? gcashRefNumber.trim().toUpperCase() : 'N/A (Cash)';
     const cleanSenderNumber = paymentMethod === 'GCash' ? gcashSenderNumber.trim() : '';
     const paymentVerificationStatus =
       paymentMethod === 'GCash' ? 'Pending Verification' : 'Cash on Pickup';
-    const customerEmail = user.email || 'customer@gmail.com';
-    const resolvedName = fullName || user.fullName || 'Customer';
+    const customerEmail = user?.email || 'customer@gmail.com';
+    const resolvedName = fullName || user?.fullName || 'Customer';
 
     const newReservation = {
       id: reservationId,
@@ -24,8 +24,8 @@ const handleFinalSubmit = async () => {
       email: customerEmail,
       customer_email: customerEmail,
       phone,
-      motorcycle: selectedBike.name,
-      motorcycle_name: selectedBike.name,
+      motorcycle: selectedBike?.name || 'Motorcycle',
+      motorcycle_name: selectedBike?.name || 'Motorcycle',
       plateNumber,
       plate_number: plateNumber,
       pickupDate,
@@ -58,7 +58,7 @@ const handleFinalSubmit = async () => {
       status: 'Pending',
     };
 
-    const existing = JSON.parse(localStorage.getItem('adminReservations')) || [];
+    const existing = JSON.parse(localStorage.getItem('adminReservations') || '[]');
     localStorage.setItem('adminReservations', JSON.stringify([newReservation, ...existing]));
 
     const storedUser = JSON.parse(localStorage.getItem('currentUser') || 'null');
