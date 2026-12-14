@@ -35,6 +35,7 @@ export default function Login() {
       }
 
       const backendUser = data?.user || {};
+      const token = data?.token || backendUser.token || '';
       const nameFromEmail = emailValue.split('@')[0] || 'Customer';
       const formattedName =
         nameFromEmail.charAt(0).toUpperCase() + nameFromEmail.slice(1);
@@ -46,10 +47,15 @@ export default function Login() {
         email: backendUser.email || emailValue,
         phone: backendUser.phone || backendUser.phone_number || '09123456789',
         role: backendUser.role || 'customer',
-        token: data?.token || backendUser.token || '',
+        token,
       };
 
       localStorage.removeItem('adminToken');
+      if (token) {
+        localStorage.setItem('token', token);
+      } else {
+        localStorage.removeItem('token');
+      }
       localStorage.setItem('currentUser', JSON.stringify(sessionUser));
 
       setIsSubmitting(false);
@@ -91,6 +97,7 @@ export default function Login() {
     }
 
     localStorage.removeItem('adminToken');
+    localStorage.removeItem('token');
     setIsSubmitting(false);
     navigate('/customer/dashboard');
   };

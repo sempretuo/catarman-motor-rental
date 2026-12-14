@@ -38,6 +38,7 @@ export default function AdminLogin() {
       const backendUser = data?.user || {};
 
       localStorage.setItem('adminToken', token);
+      localStorage.setItem('token', token);
       localStorage.setItem(
         'currentUser',
         JSON.stringify({
@@ -59,6 +60,7 @@ export default function AdminLogin() {
 
     // Offline fallback only when the backend cannot be reached
     localStorage.setItem('adminToken', 'admin-session-token');
+    localStorage.removeItem('token');
     localStorage.setItem(
       'currentUser',
       JSON.stringify({
