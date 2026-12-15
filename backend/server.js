@@ -135,6 +135,50 @@ async function ensureUsersTable() {
   }
 }
 
+async function ensureBillingAndReturnTables() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS payments (
+        id VARCHAR(50) PRIMARY KEY,
+        reservation_id VARCHAR(50) NOT NULL,
+        payment_method VARCHAR(30) NOT NULL DEFAULT 'Cash',
+        gcash_ref_number VARCHAR(100) NULL,
+        gcash_sender_number VARCHAR(30) NULL,
+        rental_subtotal DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+        reservation_fee DECIMAL(10, 2) NOT NULL DEFAULT 150.00,
+        security_deposit DECIMAL(10, 2) NOT NULL DEFAULT 500.00,
+        total_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+        verification_status VARCHAR(40) NOT NULL DEFAULT 'Pending Verification',
+        verified_at TIMESTAMP NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_payments_reservation_id (reservation_id)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS rental_returns (
+        id VARCHAR(50) PRIMARY KEY,
+        reservation_id VARCHAR(50) NOT NULL,
+        motorcycle_id INT NULL,
+        pickup_date VARCHAR(30) NULL,
+        pickup_time VARCHAR(30) NULL,
+        scheduled_return_date VARCHAR(30) NULL,
+        scheduled_return_time VARCHAR(30) NULL,
+        actual_return_at TIMESTAMP NULL,
+        return_condition VARCHAR(50) NOT NULL DEFAULT 'Pending Return',
+        deposit_status VARCHAR(30) NOT NULL DEFAULT 'Held',
+        refund_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+        notes TEXT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_returns_reservation_id (reservation_id)
+      )
+    `);
+  } catch (err) {
+    console.warn('Could not ensure payments/rental_returns tables yet:', err.message);
+  }
+}
+
 async function seedMotorcyclesIfEmpty() {
   try {
     const [rows] = await pool.query('SELECT COUNT(*) AS count FROM motorcycles');
@@ -561,6 +605,47 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
         r.notes || '',
       ]
     );
+
+    const paymentId = `PAY-${r.id}`;
+    const returnRecordId = `RET-${r.id}`;
+
+    await pool.query(
+      `INSERT IGNORE INTO payments
+        (id, reservation_id, payment_method, gcash_ref_number, gcash_sender_number,
+         rental_subtotal, reservation_fee, security_deposit, total_amount, verification_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        paymentId,
+        r.id,
+        r.paymentMethod || r.payment_method || 'Cash',
+        r.gcashRefNumber || r.gcash_ref_number || null,
+        r.gcashSenderNumber || r.gcash_sender_number || null,
+        Number(r.rentalSubtotal ?? r.rental_subtotal ?? 0),
+        Number(r.reservationFee ?? r.reservation_fee ?? 150),
+        Number(r.securityDeposit ?? r.security_deposit ?? 500),
+        Number(r.totalAmount ?? r.total_amount ?? 0),
+        r.paymentVerificationStatus || r.payment_verification_status || 'Pending Verification',
+      ]
+    );
+
+    await pool.query(
+      `INSERT IGNORE INTO rental_returns
+        (id, reservation_id, pickup_date, pickup_time, scheduled_return_date, scheduled_return_time,
+         return_condition, deposit_status, refund_amount, notes)
+       VALUES (?, ?, ?, ?, ?, ?, 'Awaiting Pickup', ?, ?, ?)`,
+      [
+        returnRecordId,
+        r.id,
+        r.pickupDate || r.pickup_date || null,
+        r.pickupTime || r.pickup_time || null,
+        r.returnDate || r.return_date || null,
+        r.returnTime || r.return_time || null,
+        r.depositStatus || r.deposit_status || 'Held',
+        Number(r.refundAmount ?? r.refund_amount ?? 0),
+        r.notes || null,
+      ]
+    );
+
     await invalidateCache(MOTORCYCLES_CACHE_KEY);
 
     await publishReservationEvent('reservation.created', {
@@ -606,7 +691,8 @@ app.get('/api/reservations', async (req, res) => {
 app.patch('/api/reservations/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, paymentVerificationStatus, payment_verification_status } = req.body;
+    const updates = req.body || {};
+    const { status, paymentVerificationStatus, payment_verification_status } = updates;
     const verif = paymentVerificationStatus ?? payment_verification_status;
 
     if (status && verif) {
@@ -620,6 +706,37 @@ app.patch('/api/reservations/:id', async (req, res) => {
       await pool.query(
         'UPDATE reservations SET payment_verification_status = ? WHERE id = ?',
         [verif, id]
+      );
+    }
+
+    if (verif) {
+      await pool.query(
+        `UPDATE payments
+         SET verification_status = ?,
+             verified_at = CASE WHEN ? = 'Verified' THEN NOW() ELSE verified_at END
+         WHERE reservation_id = ?`,
+        [verif, verif, id]
+      );
+    }
+
+    const nextDeposit = updates.depositStatus ?? updates.deposit_status ?? null;
+    const nextRefund = updates.refundAmount ?? updates.refund_amount ?? null;
+    if (status || nextDeposit !== null || nextRefund !== null) {
+      const nextStatus = status || '';
+      const isReturned = ['Returned', 'Completed'].includes(nextStatus);
+
+      await pool.query(
+        `UPDATE rental_returns
+         SET return_condition = CASE
+               WHEN ? IN ('Returned', 'Completed') THEN 'Returned - Good Condition'
+               WHEN ? IN ('Rented', 'Active') THEN 'On Road'
+               ELSE return_condition
+             END,
+             actual_return_at = CASE WHEN ? THEN COALESCE(actual_return_at, NOW()) ELSE actual_return_at END,
+             deposit_status = COALESCE(?, deposit_status),
+             refund_amount = COALESCE(?, refund_amount)
+         WHERE reservation_id = ?`,
+        [nextStatus, nextStatus, isReturned ? 1 : 0, nextDeposit, nextRefund, id]
       );
     }
 
@@ -693,6 +810,7 @@ app.listen(PORT, async () => {
   await initRedis();
   await initRabbitMQ();
   await ensureUsersTable();
+  await ensureBillingAndReturnTables();
   await seedMotorcyclesIfEmpty();
   console.log(`CatarmanMoto API running on port ${PORT}`);
 });
