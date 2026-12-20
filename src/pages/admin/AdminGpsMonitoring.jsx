@@ -227,8 +227,9 @@ export default function AdminGpsMonitoring() {
       });
 
       const pingPayload = {
-        motorcycleId: targetUnit.id,
+        gpsDeviceId: targetUnit.gpsDeviceId,
         reservationId: targetUnit.activeResId || null,
+        plateNumber: targetUnit.plateNumber,
         latitude: nextLat,
         longitude: nextLng,
         speedKmh: numericSpeed,
@@ -256,7 +257,8 @@ export default function AdminGpsMonitoring() {
       setPingLogs((prev) => [
         {
           id: `${unitId}-${Date.now()}`,
-          motorcycle_id: targetUnit.id,
+          gps_device_id: targetUnit.gpsDeviceId,
+          reservation_id: targetUnit.activeResId || null,
           motorcycle_name: targetUnit.name,
           plate_number: targetUnit.plateNumber,
           latitude: nextLat,
@@ -591,7 +593,11 @@ export default function AdminGpsMonitoring() {
             </h3>
             <div className="divide-y divide-slate-100 text-xs">
               {pingLogs.map((log, idx) => {
-                const matchedBike = units.find((u) => u.id === log.motorcycle_id);
+                const matchedBike = units.find(
+                  (u) =>
+                    (log.gps_device_id && u.gpsDeviceId === log.gps_device_id) ||
+                    (log.plate_number && u.plateNumber === log.plate_number)
+                );
                 return (
                   <div
                     key={log.id || idx}
@@ -599,8 +605,13 @@ export default function AdminGpsMonitoring() {
                   >
                     <div>
                       <span className="font-extrabold text-slate-900">
-                        {log.motorcycle_name || matchedBike?.name || `Unit #${log.motorcycle_id}`}
+                        {log.motorcycle_name || matchedBike?.name || log.gps_device_id || 'Unit'}
                       </span>{' '}
+                      {log.plate_number && (
+                        <span className="text-[10px] font-bold text-indigo-600">
+                          ({log.plate_number})
+                        </span>
+                      )}{' '}
                       <span className="text-slate-500">
                         → {log.location_label} ({log.latitude}, {log.longitude})
                       </span>
