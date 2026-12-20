@@ -159,23 +159,61 @@ async function ensureBillingAndReturnTables() {
       CREATE TABLE IF NOT EXISTS rental_returns (
         id VARCHAR(50) PRIMARY KEY,
         reservation_id VARCHAR(50) NOT NULL,
-        motorcycle_id INT NULL,
         pickup_date VARCHAR(30) NULL,
         pickup_time VARCHAR(30) NULL,
         scheduled_return_date VARCHAR(30) NULL,
         scheduled_return_time VARCHAR(30) NULL,
         actual_return_at TIMESTAMP NULL,
-        return_condition VARCHAR(50) NOT NULL DEFAULT 'Pending Return',
-        deposit_status VARCHAR(30) NOT NULL DEFAULT 'Held',
+        return_condition VARCHAR(60) NOT NULL DEFAULT 'Pending Return',
+        security_deposit DECIMAL(10, 2) NOT NULL DEFAULT 500.00,
+        damage_total DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+        additional_charge DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+        deposit_status VARCHAR(50) NOT NULL DEFAULT 'Held',
         refund_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+        refund_date DATE NULL,
+        telemetry_before JSON NULL,
+        telemetry_after JSON NULL,
+        offenses JSON NULL,
         notes TEXT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_returns_reservation_id (reservation_id)
       )
     `);
+
+    const returnExtraColumns = [
+      'ADD COLUMN IF NOT EXISTS security_deposit DECIMAL(10, 2) NOT NULL DEFAULT 500.00',
+      'ADD COLUMN IF NOT EXISTS damage_total DECIMAL(10, 2) NOT NULL DEFAULT 0.00',
+      'ADD COLUMN IF NOT EXISTS additional_charge DECIMAL(10, 2) NOT NULL DEFAULT 0.00',
+      'ADD COLUMN IF NOT EXISTS refund_date DATE NULL',
+      'ADD COLUMN IF NOT EXISTS telemetry_before JSON NULL',
+      'ADD COLUMN IF NOT EXISTS telemetry_after JSON NULL',
+      'ADD COLUMN IF NOT EXISTS offenses JSON NULL',
+    ];
+    for (const colDef of returnExtraColumns) {
+      await pool.query(`ALTER TABLE rental_returns ${colDef}`).catch(() => {});
+    }
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reporting (
+        report_id INT AUTO_INCREMENT PRIMARY KEY,
+        report_title VARCHAR(150) NOT NULL,
+        report_type VARCHAR(50) NOT NULL DEFAULT 'Full Summary',
+        period_start DATE NULL,
+        period_end DATE NULL,
+        total_rentals INT NOT NULL DEFAULT 0,
+        total_revenue DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+        total_deposits_held DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+        total_deposits_refunded DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+        total_damage_charges DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+        generated_by VARCHAR(100) NULL,
+        reservation_id VARCHAR(50) NULL,
+        notes TEXT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
   } catch (err) {
-    console.warn('Could not ensure payments/rental_returns tables yet:', err.message);
+    console.warn('Could not ensure payments/rental_returns/reporting tables yet:', err.message);
   }
 }
 
@@ -608,6 +646,7 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
 
     const paymentId = `PAY-${r.id}`;
     const returnRecordId = `RET-${r.id}`;
+    const depositAmt = Number(r.securityDeposit ?? r.security_deposit ?? 500);
 
     await pool.query(
       `INSERT IGNORE INTO payments
@@ -622,7 +661,7 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
         r.gcashSenderNumber || r.gcash_sender_number || null,
         Number(r.rentalSubtotal ?? r.rental_subtotal ?? 0),
         Number(r.reservationFee ?? r.reservation_fee ?? 150),
-        Number(r.securityDeposit ?? r.security_deposit ?? 500),
+        depositAmt,
         Number(r.totalAmount ?? r.total_amount ?? 0),
         r.paymentVerificationStatus || r.payment_verification_status || 'Pending Verification',
       ]
@@ -631,8 +670,8 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
     await pool.query(
       `INSERT IGNORE INTO rental_returns
         (id, reservation_id, pickup_date, pickup_time, scheduled_return_date, scheduled_return_time,
-         return_condition, deposit_status, refund_amount, notes)
-       VALUES (?, ?, ?, ?, ?, ?, 'Awaiting Pickup', ?, ?, ?)`,
+         return_condition, security_deposit, deposit_status, refund_amount, notes)
+       VALUES (?, ?, ?, ?, ?, ?, 'Awaiting Pickup', ?, ?, ?, ?)`,
       [
         returnRecordId,
         r.id,
@@ -640,6 +679,7 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
         r.pickupTime || r.pickup_time || null,
         r.returnDate || r.return_date || null,
         r.returnTime || r.return_time || null,
+        depositAmt,
         r.depositStatus || r.deposit_status || 'Held',
         Number(r.refundAmount ?? r.refund_amount ?? 0),
         r.notes || null,
@@ -657,7 +697,7 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
       pickupDate: r.pickupDate || r.pickup_date,
       returnDate: r.returnDate || r.return_date,
       totalAmount: r.totalAmount ?? r.total_amount,
-      depositAmount: r.securityDeposit ?? r.security_deposit,
+      depositAmount: depositAmt,
       paymentMethod: r.paymentMethod || r.payment_method,
       status: r.status || 'Pending',
       simulateFailure: Boolean(r.simulateFailure),
@@ -721,23 +761,67 @@ app.patch('/api/reservations/:id', async (req, res) => {
 
     const nextDeposit = updates.depositStatus ?? updates.deposit_status ?? null;
     const nextRefund = updates.refundAmount ?? updates.refund_amount ?? null;
-    if (status || nextDeposit !== null || nextRefund !== null) {
+    const nextRefundDate = updates.refundDate ?? updates.refund_date ?? null;
+    const nextDamageTotal = updates.damageTotal ?? updates.damage_total ?? null;
+    const nextAdditionalCharge = updates.additionalCharge ?? updates.additional_charge ?? null;
+    const nextReturnCondition = updates.returnCondition ?? updates.return_condition ?? null;
+    const nextInspectionNote = updates.returnInspectionNote ?? updates.inspection_note ?? null;
+    const telemetryBefore = updates.telemetryBefore ?? updates.telemetry_before ?? null;
+    const telemetryAfter = updates.telemetryAfter ?? updates.telemetry_after ?? null;
+    const offenses = updates.offenses ?? null;
+
+    if (
+      status ||
+      nextDeposit !== null ||
+      nextRefund !== null ||
+      nextDamageTotal !== null ||
+      nextReturnCondition !== null
+    ) {
       const nextStatus = status || '';
       const isReturned = ['Returned', 'Completed'].includes(nextStatus);
+      const conditionValue =
+        nextReturnCondition ||
+        (isReturned ? 'Good Condition' : ['Rented', 'Active'].includes(nextStatus) ? 'On Road' : null);
 
       await pool.query(
         `UPDATE rental_returns
-         SET return_condition = CASE
-               WHEN ? IN ('Returned', 'Completed') THEN 'Returned - Good Condition'
-               WHEN ? IN ('Rented', 'Active') THEN 'On Road'
-               ELSE return_condition
-             END,
+         SET return_condition = COALESCE(?, return_condition),
              actual_return_at = CASE WHEN ? THEN COALESCE(actual_return_at, NOW()) ELSE actual_return_at END,
              deposit_status = COALESCE(?, deposit_status),
-             refund_amount = COALESCE(?, refund_amount)
+             refund_amount = COALESCE(?, refund_amount),
+             refund_date = COALESCE(?, refund_date),
+             damage_total = COALESCE(?, damage_total),
+             additional_charge = COALESCE(?, additional_charge),
+             telemetry_before = COALESCE(?, telemetry_before),
+             telemetry_after = COALESCE(?, telemetry_after),
+             offenses = COALESCE(?, offenses),
+             notes = COALESCE(?, notes)
          WHERE reservation_id = ?`,
-        [nextStatus, nextStatus, isReturned ? 1 : 0, nextDeposit, nextRefund, id]
+        [
+          conditionValue,
+          isReturned ? 1 : 0,
+          nextDeposit,
+          nextRefund,
+          nextRefundDate,
+          nextDamageTotal,
+          nextAdditionalCharge,
+          telemetryBefore ? JSON.stringify(telemetryBefore) : null,
+          telemetryAfter ? JSON.stringify(telemetryAfter) : null,
+          offenses ? JSON.stringify(offenses) : null,
+          nextInspectionNote,
+          id,
+        ]
       );
+
+      if (nextDeposit !== null || nextRefund !== null) {
+        await pool.query(
+          `UPDATE reservations
+           SET deposit_status = COALESCE(?, deposit_status),
+               refund_amount = COALESCE(?, refund_amount)
+           WHERE id = ?`,
+          [nextDeposit, nextRefund, id]
+        ).catch(() => {});
+      }
     }
 
     await invalidateCache(MOTORCYCLES_CACHE_KEY);
@@ -759,7 +843,7 @@ app.delete('/api/reservations', async (req, res) => {
   }
 });
 
-// --- GPS ENDPOINT ---
+// --- GPS ENDPOINT (NO motorcycle_id) ---
 
 app.get('/api/gps', async (req, res) => {
   try {
@@ -769,7 +853,7 @@ app.get('/api/gps', async (req, res) => {
        FROM motorcycles ORDER BY id ASC`
     );
     const [logs] = await pool.query(
-      `SELECT log_id AS id, motorcycle_id, reservation_id, latitude, longitude,
+      `SELECT log_id AS id, reservation_id, latitude, longitude,
               speed_kmh, location_label, recorded_at
        FROM gps_tracking_logs ORDER BY recorded_at DESC LIMIT 30`
     );
@@ -782,19 +866,36 @@ app.get('/api/gps', async (req, res) => {
 
 app.post('/api/gps/ping', async (req, res) => {
   try {
-    const { motorcycleId, reservationId, latitude, longitude, speedKmh, locationLabel } = req.body;
+    const {
+      gpsDeviceId,
+      plateNumber,
+      reservationId,
+      latitude,
+      longitude,
+      speedKmh,
+      locationLabel,
+    } = req.body;
+
+    if (gpsDeviceId) {
+      await pool.query(
+        `UPDATE motorcycles
+         SET last_latitude = ?, last_longitude = ?, last_location_label = ?, gps_status = 'Online'
+         WHERE gps_device_id = ?`,
+        [latitude, longitude, locationLabel, gpsDeviceId]
+      );
+    } else if (plateNumber) {
+      await pool.query(
+        `UPDATE motorcycles
+         SET last_latitude = ?, last_longitude = ?, last_location_label = ?, gps_status = 'Online'
+         WHERE plate_number = ?`,
+        [latitude, longitude, locationLabel, plateNumber]
+      );
+    }
 
     await pool.query(
-      `UPDATE motorcycles
-       SET last_latitude = ?, last_longitude = ?, last_location_label = ?, gps_status = 'Online'
-       WHERE id = ?`,
-      [latitude, longitude, locationLabel, motorcycleId]
-    );
-
-    await pool.query(
-      `INSERT INTO gps_tracking_logs (motorcycle_id, reservation_id, latitude, longitude, speed_kmh, location_label)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [motorcycleId, reservationId || null, latitude, longitude, speedKmh || 0, locationLabel]
+      `INSERT INTO gps_tracking_logs (reservation_id, latitude, longitude, speed_kmh, location_label)
+       VALUES (?, ?, ?, ?, ?)`,
+      [reservationId || null, latitude, longitude, speedKmh || 0, locationLabel]
     );
 
     await invalidateCache(MOTORCYCLES_CACHE_KEY);
@@ -802,6 +903,70 @@ app.post('/api/gps/ping', async (req, res) => {
   } catch (err) {
     console.error('POST /api/gps/ping error:', err);
     res.status(500).json({ error: 'Failed to log GPS ping' });
+  }
+});
+
+// --- REPORTING ENDPOINTS ---
+
+app.get('/api/reports', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM reporting ORDER BY created_at DESC LIMIT 50');
+    res.json(rows);
+  } catch (err) {
+    console.error('GET /api/reports error:', err);
+    res.status(500).json({ error: 'Failed to load reports' });
+  }
+});
+
+app.post('/api/reports/generate', async (req, res) => {
+  try {
+    const { reportTitle, reportType, generatedBy, notes } = req.body || {};
+
+    const [[resStats]] = await pool.query(`
+      SELECT
+        COUNT(*) AS total_rentals,
+        COALESCE(SUM(CASE WHEN status IN ('Completed', 'Returned') THEN total_amount ELSE 0 END), 0) AS total_revenue,
+        MIN(pickup_date) AS period_start,
+        MAX(return_date) AS period_end
+      FROM reservations
+    `);
+
+    const [[retStats]] = await pool.query(`
+      SELECT
+        COALESCE(SUM(CASE WHEN deposit_status = 'Held' THEN security_deposit ELSE 0 END), 0) AS total_deposits_held,
+        COALESCE(SUM(refund_amount), 0) AS total_deposits_refunded,
+        COALESCE(SUM(damage_total), 0) AS total_damage_charges
+      FROM rental_returns
+    `);
+
+    const [insertResult] = await pool.query(
+      `INSERT INTO reporting (
+        report_title, report_type, period_start, period_end,
+        total_rentals, total_revenue, total_deposits_held,
+        total_deposits_refunded, total_damage_charges, generated_by, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        reportTitle || 'CatarmanMoto Summary Report',
+        reportType || 'Full Summary',
+        resStats.period_start || null,
+        resStats.period_end || null,
+        Number(resStats.total_rentals || 0),
+        Number(resStats.total_revenue || 0),
+        Number(retStats.total_deposits_held || 0),
+        Number(retStats.total_deposits_refunded || 0),
+        Number(retStats.total_damage_charges || 0),
+        generatedBy || 'Admin',
+        notes || null,
+      ]
+    );
+
+    res.status(201).json({
+      message: 'Summary report generated',
+      reportId: insertResult.insertId,
+    });
+  } catch (err) {
+    console.error('POST /api/reports/generate error:', err);
+    res.status(500).json({ error: 'Failed to generate report' });
   }
 });
 
