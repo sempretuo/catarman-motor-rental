@@ -3,6 +3,15 @@ import AdminSidebar from '../../components/AdminSidebar';
 
 const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 
+const OFFENSE_OPTIONS = [
+  { id: 'scratches', label: 'Minor Scratches / Dents', fee: 200 },
+  { id: 'mirror_light', label: 'Broken Mirror / Light', fee: 350 },
+  { id: 'tire_damage', label: 'Tire / Rim Damage', fee: 450 },
+  { id: 'late_return', label: 'Late Return Fee', fee: 150 },
+  { id: 'low_fuel', label: 'Low / Unrefilled Fuel Tank', fee: 100 },
+  { id: 'missing_item', label: 'Missing Helmet / Key / Accessory', fee: 300 },
+];
+
 const normalizeReservation = (r) => {
   const numericAmount =
     r.totalAmount ??
@@ -21,6 +30,11 @@ const normalizeReservation = (r) => {
     securityDeposit: Number(r.securityDeposit ?? r.security_deposit ?? 500),
     depositStatus: r.depositStatus || r.deposit_status || 'Held',
     refundAmount: Number(r.refundAmount ?? r.refund_amount ?? 0),
+    additionalCharge: Number(r.additionalCharge ?? r.additional_charge ?? 0),
+    damageTotal: Number(r.damageTotal ?? r.damage_total ?? 0),
+    returnCondition: r.returnCondition || r.return_condition || '',
+    telemetryBefore: r.telemetryBefore || r.telemetry_before || null,
+    telemetryAfter: r.telemetryAfter || r.telemetry_after || null,
     amount: r.amount || `₱ ${Number(numericAmount).toLocaleString()}`,
     status: r.status || 'Pending',
   };
@@ -38,8 +52,17 @@ export default function AdminRentalReturn() {
   const [reservations, setReservations] = useState([]);
   const [fleet, setFleet] = useState([]);
   const [returnModalItem, setReturnModalItem] = useState(null);
-  const [depositAction, setDepositAction] = useState('Refunded');
-  const [refundAmountInput, setRefundAmountInput] = useState(500);
+
+  // Telemetry state (Before & After)
+  const [odometerBefore, setOdometerBefore] = useState(1200);
+  const [fuelBefore, setFuelBefore] = useState('Full');
+  const [odometerAfter, setOdometerAfter] = useState(1200);
+  const [fuelAfter, setFuelAfter] = useState('Full');
+
+  // Condition, Offenses & Charges state
+  const [returnCondition, setReturnCondition] = useState('Good Condition');
+  const [selectedOffenses, setSelectedOffenses] = useState([]);
+  const [customCharge, setCustomCharge] = useState(0);
   const [inspectionNote, setInspectionNote] = useState('');
 
   useEffect(() => {
@@ -129,12 +152,20 @@ export default function AdminRentalReturn() {
 
   const handleMarkAsRented = async (item) => {
     const nextDepositStatus = item.depositStatus || 'Held';
+    const beforeSnapshot = item.telemetryBefore || {
+      odometerKm: 1200,
+      fuelLevel: 'Full',
+      condition: 'Good Condition',
+      recordedAt: new Date().toISOString(),
+    };
+
     const updated = reservations.map((r) =>
       r.id === item.id
         ? {
             ...r,
             status: 'Rented',
             depositStatus: nextDepositStatus,
+            telemetryBefore: beforeSnapshot,
           }
         : r
     );
@@ -150,6 +181,7 @@ export default function AdminRentalReturn() {
         body: JSON.stringify({
           status: 'Rented',
           depositStatus: nextDepositStatus,
+          telemetryBefore: beforeSnapshot,
         }),
       });
     } catch (err) {
@@ -158,36 +190,72 @@ export default function AdminRentalReturn() {
   };
 
   const openReturnModal = (item) => {
-    const depositVal = item.securityDeposit ?? 500;
+    const beforeOdo = Number(item.telemetryBefore?.odometerKm ?? 1200);
+    const beforeFuel = item.telemetryBefore?.fuelLevel || 'Full';
+
     setReturnModalItem(item);
-    setDepositAction('Refunded');
-    setRefundAmountInput(depositVal);
+    setOdometerBefore(beforeOdo);
+    setFuelBefore(beforeFuel);
+    setOdometerAfter(beforeOdo);
+    setFuelAfter(beforeFuel);
+    setReturnCondition('Good Condition');
+    setSelectedOffenses([]);
+    setCustomCharge(0);
     setInspectionNote('');
   };
+
+  const toggleOffense = (offenseId) => {
+    setSelectedOffenses((prev) =>
+      prev.includes(offenseId)
+        ? prev.filter((id) => id !== offenseId)
+        : [...prev, offenseId]
+    );
+  };
+
+  // Live damage & deposit refund calculations
+  const offenseChargesSum = OFFENSE_OPTIONS.filter((o) =>
+    selectedOffenses.includes(o.id)
+  ).reduce((sum, o) => sum + o.fee, 0);
+
+  const extraChargeNum = Math.max(0, Number(customCharge) || 0);
+  const totalDamageCharges = offenseChargesSum + extraChargeNum;
+  const currentDeposit = returnModalItem?.securityDeposit ?? 500;
+  const calculatedRefund = Math.max(0, currentDeposit - totalDamageCharges);
+  const additionalBalanceDue = Math.max(0, totalDamageCharges - currentDeposit);
+  const distanceTraveled = Math.max(0, (Number(odometerAfter) || 0) - (Number(odometerBefore) || 0));
 
   const handleConfirmReturnAndDeposit = async (e) => {
     e.preventDefault();
     if (!returnModalItem) return;
 
-    const depositVal = returnModalItem.securityDeposit ?? 500;
-    const clampedRefund = Math.max(0, Math.min(depositVal, Number(refundAmountInput) || 0));
-
     let finalDepositStatus = 'Refunded';
-    let finalRefundAmount = clampedRefund;
-
-    if (depositAction === 'Forfeited') {
-      finalDepositStatus = 'Forfeited';
-      finalRefundAmount = 0;
-    } else if (clampedRefund < depositVal) {
-      finalDepositStatus = 'Refunded (Partial Deduction)';
-      finalRefundAmount = clampedRefund;
-    } else {
+    if (totalDamageCharges === 0 && returnCondition === 'Good Condition') {
       finalDepositStatus = 'Refunded';
-      finalRefundAmount = depositVal;
+    } else if (calculatedRefund > 0) {
+      finalDepositStatus = 'Refunded (Partial Deduction)';
+    } else {
+      finalDepositStatus = 'Forfeited';
     }
 
     const todayStr = new Date().toISOString().split('T')[0];
     const cleanNote = inspectionNote.trim();
+    const appliedOffenses = OFFENSE_OPTIONS.filter((o) =>
+      selectedOffenses.includes(o.id)
+    ).map((o) => `${o.label} (₱${o.fee})`);
+
+    const telemetryBefore = {
+      odometerKm: Number(odometerBefore) || 0,
+      fuelLevel: fuelBefore,
+      condition: 'Good Condition',
+    };
+
+    const telemetryAfter = {
+      odometerKm: Number(odometerAfter) || 0,
+      fuelLevel: fuelAfter,
+      distanceTraveledKm: distanceTraveled,
+      condition: returnCondition,
+      recordedAt: new Date().toISOString(),
+    };
 
     const updated = reservations.map((r) =>
       r.id === returnModalItem.id
@@ -195,7 +263,13 @@ export default function AdminRentalReturn() {
             ...r,
             status: 'Completed',
             depositStatus: finalDepositStatus,
-            refundAmount: finalRefundAmount,
+            refundAmount: calculatedRefund,
+            damageTotal: totalDamageCharges,
+            additionalCharge: additionalBalanceDue,
+            returnCondition,
+            offenses: appliedOffenses,
+            telemetryBefore,
+            telemetryAfter,
             refundDate: todayStr,
             returnInspectionNote: cleanNote,
           }
@@ -208,7 +282,7 @@ export default function AdminRentalReturn() {
     await syncBikeStatusInFleet(
       returnModalItem.motorcycle,
       getPlateNumber(returnModalItem),
-      'Available'
+      returnCondition === 'Major Damage / Offense' ? 'Maintenance' : 'Available'
     );
 
     try {
@@ -220,7 +294,13 @@ export default function AdminRentalReturn() {
           body: JSON.stringify({
             status: 'Completed',
             depositStatus: finalDepositStatus,
-            refundAmount: finalRefundAmount,
+            refundAmount: calculatedRefund,
+            damageTotal: totalDamageCharges,
+            additionalCharge: additionalBalanceDue,
+            returnCondition,
+            offenses: appliedOffenses,
+            telemetryBefore,
+            telemetryAfter,
             refundDate: todayStr,
             returnInspectionNote: cleanNote,
           }),
@@ -300,7 +380,7 @@ export default function AdminRentalReturn() {
                       : 'bg-emerald-50 text-emerald-600 border-emerald-200 hover:bg-emerald-100'
                   }`}
                 >
-                  {isPickup ? 'Mark as Rented' : 'Mark as Returned & Process Deposit'}
+                  {isPickup ? 'Mark as Rented' : 'Inspect, Telemetry & Return'}
                 </button>
               </article>
             );
@@ -354,7 +434,7 @@ export default function AdminRentalReturn() {
                             : 'bg-emerald-50 text-emerald-600 border-emerald-200 hover:bg-emerald-100'
                         }`}
                       >
-                        {isPickup ? 'Mark as Rented' : 'Mark as Returned'}
+                        {isPickup ? 'Mark as Rented' : 'Inspect & Return'}
                       </button>
                     </td>
                   </tr>
@@ -417,16 +497,16 @@ export default function AdminRentalReturn() {
           )}
         </section>
 
-        {/* Return & Deposit Refund Modal */}
+        {/* Return Inspection, Telemetry & Damage Calculation Modal */}
         {returnModalItem && (
           <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
             <form
               onSubmit={handleConfirmReturnAndDeposit}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full space-y-5 shadow-2xl border border-slate-200 text-xs"
+              className="bg-white rounded-3xl p-6 sm:p-7 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5 shadow-2xl border border-slate-200 text-xs"
             >
               <div>
                 <span className="text-[11px] font-extrabold text-indigo-600 uppercase">
-                  Return Inspection &amp; Deposit Settlement
+                  Return Inspection · Telemetry &amp; Damage Settlement
                 </span>
                 <h3 className="text-xl font-black text-slate-900 mt-1">
                   {returnModalItem.motorcycle} ({getPlateNumber(returnModalItem)})
@@ -434,47 +514,169 @@ export default function AdminRentalReturn() {
                 <p className="text-slate-500 mt-1">
                   Rider: <span className="font-bold text-slate-800">{returnModalItem.customerName}</span> · Security Deposit Held:{' '}
                   <span className="font-extrabold text-teal-600">
-                    ₱{(returnModalItem.securityDeposit ?? 500).toLocaleString()}
+                    ₱{currentDeposit.toLocaleString()}
                   </span>
                 </p>
               </div>
 
+              {/* Before & After Telemetry */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                <div className="space-y-2">
+                  <p className="font-extrabold text-slate-700 uppercase text-[10px]">
+                    Before Telemetry (Pickup)
+                  </p>
+                  <label className="block text-[10px] font-bold text-slate-500">
+                    Odometer (km)
+                    <input
+                      type="number"
+                      min="0"
+                      value={odometerBefore}
+                      onChange={(e) => setOdometerBefore(e.target.value)}
+                      className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
+                    />
+                  </label>
+                  <label className="block text-[10px] font-bold text-slate-500">
+                    Fuel Level
+                    <select
+                      value={fuelBefore}
+                      onChange={(e) => setFuelBefore(e.target.value)}
+                      className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
+                    >
+                      <option value="Full">Full</option>
+                      <option value="3/4">3/4</option>
+                      <option value="1/2">1/2</option>
+                      <option value="1/4">1/4</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="font-extrabold text-indigo-700 uppercase text-[10px]">
+                    After Telemetry (Return)
+                  </p>
+                  <label className="block text-[10px] font-bold text-slate-500">
+                    Odometer (km)
+                    <input
+                      type="number"
+                      min={odometerBefore}
+                      value={odometerAfter}
+                      onChange={(e) => setOdometerAfter(e.target.value)}
+                      className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
+                    />
+                  </label>
+                  <label className="block text-[10px] font-bold text-slate-500">
+                    Fuel Level
+                    <select
+                      value={fuelAfter}
+                      onChange={(e) => setFuelAfter(e.target.value)}
+                      className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
+                    >
+                      <option value="Full">Full</option>
+                      <option value="3/4">3/4</option>
+                      <option value="1/2">1/2</option>
+                      <option value="1/4">1/4</option>
+                      <option value="Empty / Reserve">Empty / Reserve</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="sm:col-span-2 pt-2 border-t border-slate-200 flex justify-between text-[11px]">
+                  <span className="text-slate-500 font-semibold">Distance Traveled:</span>
+                  <span className="font-black text-indigo-600">{distanceTraveled} km</span>
+                </div>
+              </div>
+
+              {/* Condition Check */}
               <div className="space-y-2">
                 <label className="block text-[11px] font-extrabold text-slate-600 uppercase">
-                  Deposit Decision
+                  Motorcycle Return Condition
                 </label>
                 <select
-                  value={depositAction}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    const maxDep = returnModalItem.securityDeposit ?? 500;
-                    setDepositAction(val);
-                    if (val === 'Refunded') setRefundAmountInput(maxDep);
-                    if (val === 'Forfeited') setRefundAmountInput(0);
-                  }}
+                  value={returnCondition}
+                  onChange={(e) => setReturnCondition(e.target.value)}
                   className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
                 >
-                  <option value="Refunded">Refund Full Security Deposit</option>
-                  <option value="Partial">Refund Partial (Deduct Minor Damage / Late Fee)</option>
-                  <option value="Forfeited">Forfeit Deposit (Major Damage / Breach)</option>
+                  <option value="Good Condition">Good Condition (No Offense / Damage)</option>
+                  <option value="Minor Damage / Offense">Minor Damage / Offense</option>
+                  <option value="Major Damage / Offense">Major Damage / Offense (Set to Maintenance)</option>
                 </select>
               </div>
 
-              {depositAction !== 'Forfeited' && (
-                <div className="space-y-1.5">
-                  <label className="block text-[11px] font-extrabold text-slate-600 uppercase">
-                    Refund Amount (₱)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max={returnModalItem.securityDeposit ?? 500}
-                    value={refundAmountInput}
-                    onChange={(e) => setRefundAmountInput(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
-                  />
+              {/* Offense / Damage Checklist */}
+              {returnCondition !== 'Good Condition' && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-extrabold text-slate-600 uppercase">
+                    Damage / Offense Checklist
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {OFFENSE_OPTIONS.map((item) => {
+                      const checked = selectedOffenses.includes(item.id);
+                      return (
+                        <label
+                          key={item.id}
+                          className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-rose-50 border-rose-300 text-rose-800'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleOffense(item.id)}
+                              className="rounded text-rose-600"
+                            />
+                            {item.label}
+                          </span>
+                          <span className="font-extrabold">₱{item.fee}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
+
+              {/* Additional Charge */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-extrabold text-slate-600 uppercase">
+                  Additional Custom Charge (₱) — Optional
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customCharge}
+                  onChange={(e) => setCustomCharge(e.target.value)}
+                  placeholder="0"
+                  className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold text-slate-800"
+                />
+              </div>
+
+              {/* Automatic Damage & Refund Calculation Summary */}
+              <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Security Deposit Held</span>
+                  <span className="font-bold">₱{currentDeposit.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Total Damage / Offense Charges</span>
+                  <span className="font-bold text-rose-400">
+                    - ₱{totalDamageCharges.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-slate-700 text-sm">
+                  <span className="font-bold">Deposit Refund to Rider</span>
+                  <span className="font-black text-emerald-400">
+                    ₱{calculatedRefund.toLocaleString()}
+                  </span>
+                </div>
+                {additionalBalanceDue > 0 && (
+                  <div className="flex justify-between text-sm text-amber-300 font-black pt-1">
+                    <span>Additional Balance Due</span>
+                    <span>₱{additionalBalanceDue.toLocaleString()}</span>
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-extrabold text-slate-600 uppercase">
