@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import CustomerSidebar from '../../components/CustomerSidebar';
 
@@ -7,6 +7,7 @@ const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 const normalizeReservation = (r) => ({
   ...r,
   id: r.id,
+  referenceNo: r.reference_no || r.referenceNo || r.id || '',
   email: r.email || r.customer_email || r.userEmail || r.user_email || '',
   motorcycle: r.motorcycle || r.motorcycle_name || '',
   plateNumber: r.plateNumber || r.plate_number || '',
@@ -27,6 +28,7 @@ export default function CustomerDashboard() {
   const [currentUser, setCurrentUser] = useState({ fullName: 'Customer', email: '' });
   const [reservations, setReservations] = useState([]);
   const [fleet, setFleet] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     const user = JSON.parse(localStorage.getItem('currentUser'));
@@ -102,6 +104,18 @@ export default function CustomerDashboard() {
     return matchedBike?.plateNumber || 'N/A';
   };
 
+  const filteredReservations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return reservations;
+
+    return reservations.filter((item) => {
+      const plate = getPlateNumber(item);
+      return [item.referenceNo, item.id, item.motorcycle, plate, item.status]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q));
+    });
+  }, [reservations, fleet, searchQuery]);
+
   const activeRentalsCount = reservations.filter(
     (r) => r.status === 'Rented' || r.status === 'Active'
   ).length;
@@ -120,7 +134,6 @@ export default function CustomerDashboard() {
     <div className="min-h-screen bg-slate-100 flex flex-col md:flex-row font-sans">
       <CustomerSidebar />
 
-      {/* pb-24 prevents bottom-nav overlap on mobile devices */}
       <main className="flex-1 px-4 pt-5 pb-24 sm:p-6 md:p-8 overflow-y-auto">
         <header className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3.5 sm:gap-4 mb-5 md:mb-8">
           <div>
@@ -139,7 +152,6 @@ export default function CustomerDashboard() {
           </button>
         </header>
 
-        {/* 2x2 compact grid on mobile, 4 columns on large screens */}
         <section
           aria-label="Rental summary statistics"
           className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 md:gap-6 mb-5 md:mb-8"
@@ -243,17 +255,42 @@ export default function CustomerDashboard() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 md:gap-8">
           <section className="md:col-span-2 bg-white rounded-3xl border border-slate-200 shadow-xs p-4 sm:p-5 md:p-6">
-            <h2 className="font-extrabold text-slate-800 text-base mb-3.5 sm:mb-4">
-              My Reservations
-            </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5 sm:mb-4">
+              <h2 className="font-extrabold text-slate-800 text-base">
+                My Reservations
+              </h2>
 
-            {reservations.length === 0 ? (
+              <div className="relative w-full sm:w-64">
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search ref #, bike, plate, status..."
+                  aria-label="Search my reservations"
+                  className="w-full min-h-[38px] pl-3 pr-8 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear reservation search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {filteredReservations.length === 0 ? (
               <div className="py-8 text-center text-slate-400 text-xs font-semibold">
-                No recent reservations found for this account.
+                {searchQuery.trim()
+                  ? `No reservations matching "${searchQuery.trim()}".`
+                  : 'No recent reservations found for this account.'}
               </div>
             ) : (
               <div className="space-y-3">
-                {reservations.slice(0, 3).map((item) => (
+                {filteredReservations.slice(0, 5).map((item) => (
                   <div
                     key={item.id}
                     className="border border-slate-100 rounded-2xl p-3.5 sm:p-4 bg-slate-50/50 flex flex-col xs:flex-row sm:flex-row sm:items-center justify-between text-xs gap-2.5"
@@ -268,7 +305,7 @@ export default function CustomerDashboard() {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-1 truncate">
-                        {item.id} · {item.pickupDate} → {item.returnDate}
+                        {item.referenceNo || item.id} · {item.pickupDate} → {item.returnDate}
                       </p>
                     </div>
 
@@ -296,7 +333,6 @@ export default function CustomerDashboard() {
               Quick Actions
             </h2>
 
-            {/* 2-column tap grid on mobile, single column stack on desktop */}
             <div className="grid grid-cols-2 md:grid-cols-1 gap-2.5 sm:gap-3 text-xs font-bold text-slate-700">
               <button
                 onClick={() => navigate('/customer/browse')}

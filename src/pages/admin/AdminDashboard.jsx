@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AdminSidebar from '../../components/AdminSidebar';
 
@@ -36,6 +36,7 @@ const normalizeReservationItem = (r) => {
   return {
     ...r,
     id: r.id,
+    referenceNo: r.reference_no || r.referenceNo || r.id || '',
     customerName: r.customerName || r.customer_name || 'Customer',
     motorcycle: r.motorcycle || r.motorcycle_name || '',
     pickupDate: r.pickupDate || r.pickup_date || '',
@@ -49,6 +50,8 @@ export default function AdminDashboard() {
   const navigate = useNavigate();
   const [fleet, setFleet] = useState([]);
   const [reservations, setReservations] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
 
   useEffect(() => {
     const storedFleet = (JSON.parse(localStorage.getItem('fleetData')) || DEFAULT_FLEET).map(
@@ -129,6 +132,21 @@ export default function AdminDashboard() {
       return acc + (isNaN(num) ? 450 : num);
     }, 0);
 
+  const filteredReservations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
+    return reservations.filter((item) => {
+      const status = item.status || 'Pending';
+      const matchesStatus = statusFilter === 'All' || status === statusFilter;
+      if (!matchesStatus) return false;
+      if (!q) return true;
+
+      return [item.referenceNo, item.id, item.customerName, item.motorcycle, status]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q));
+    });
+  }, [reservations, searchQuery, statusFilter]);
+
   const getStatusBadgeClass = (status) => {
     if (status === 'Pending') return 'bg-amber-50 text-amber-600 border-amber-200';
     if (status === 'Confirmed') return 'bg-sky-50 text-sky-600 border-sky-200';
@@ -158,7 +176,6 @@ export default function AdminDashboard() {
           </div>
         </header>
 
-        {/* 2x2 mobile stat cards, 4 columns on large screens */}
         <section
           aria-label="Admin summary metrics"
           className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 md:gap-6 mb-5 sm:mb-8 max-w-7xl"
@@ -227,7 +244,6 @@ export default function AdminDashboard() {
         </section>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-8 mb-5 sm:mb-8 max-w-7xl">
-          {/* Pending Reservations */}
           <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-4 sm:p-6 flex flex-col justify-between">
             <div>
               <div className="flex justify-between items-center gap-2 mb-4">
@@ -284,7 +300,6 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          {/* Motorcycles Status */}
           <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-4 sm:p-6">
             <div className="flex justify-between items-center gap-2 mb-4">
               <h3 className="font-extrabold text-slate-800 text-base">
@@ -357,26 +372,65 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* All Recent Reservations */}
         <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-4 sm:p-6 max-w-7xl">
-          <div className="border-b border-slate-100 pb-4 mb-4">
-            <h3 className="font-extrabold text-slate-800 text-base">
-              All Recent Reservations
-            </h3>
-            <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
-              {reservations.length} total records in system
-            </p>
+          <div className="border-b border-slate-100 pb-4 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-extrabold text-slate-800 text-base">
+                All Recent Reservations
+              </h3>
+              <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                Showing {filteredReservations.length} of {reservations.length} total records
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-72">
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Verify ref #, rider, motorcycle..."
+                  aria-label="Search reservations by reference number, rider, or motorcycle"
+                  className="w-full min-h-[38px] pl-3.5 pr-8 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear admin search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter reservations by status"
+                className="min-h-[38px] px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="All">All Status</option>
+                <option value="Pending">Pending</option>
+                <option value="Confirmed">Confirmed</option>
+                <option value="Rented">Rented</option>
+                <option value="Completed">Completed</option>
+                <option value="Cancelled">Cancelled</option>
+              </select>
+            </div>
           </div>
 
-          {reservations.length === 0 ? (
+          {filteredReservations.length === 0 ? (
             <div className="py-10 sm:py-12 text-center text-slate-400 text-xs font-medium">
-              No recent reservations found.
+              {searchQuery.trim() || statusFilter !== 'All'
+                ? 'No reservations match your current search or filter.'
+                : 'No recent reservations found.'}
             </div>
           ) : (
             <>
-              {/* Mobile Reservation Cards (< md) */}
               <div className="md:hidden space-y-3">
-                {reservations.map((item) => {
+                {filteredReservations.map((item) => {
                   const status = item.status || 'Pending';
                   return (
                     <article
@@ -386,7 +440,7 @@ export default function AdminDashboard() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <span className="text-[11px] font-extrabold text-indigo-600 block">
-                            {item.id}
+                            {item.referenceNo || item.id}
                           </span>
                           <h4 className="font-extrabold text-slate-800 text-sm truncate">
                             {item.customerName || 'Customer'}
@@ -462,12 +516,11 @@ export default function AdminDashboard() {
                 })}
               </div>
 
-              {/* Desktop Table (md+) */}
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 text-[11px] font-extrabold uppercase text-slate-400">
-                      <th className="py-3 px-4">ID</th>
+                      <th className="py-3 px-4">ID / Ref #</th>
                       <th className="py-3 px-4">Customer</th>
                       <th className="py-3 px-4">Motorcycle</th>
                       <th className="py-3 px-4">Pickup</th>
@@ -478,11 +531,13 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="text-xs font-semibold text-slate-700 divide-y divide-slate-100">
-                    {reservations.map((item) => {
+                    {filteredReservations.map((item) => {
                       const status = item.status || 'Pending';
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-4 px-4 font-bold text-indigo-600">{item.id}</td>
+                          <td className="py-4 px-4 font-bold text-indigo-600">
+                            {item.referenceNo || item.id}
+                          </td>
                           <td className="py-4 px-4 font-bold text-slate-800">
                             {item.customerName || 'Customer'}
                           </td>

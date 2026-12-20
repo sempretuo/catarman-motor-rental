@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import CustomerSidebar from '../../components/CustomerSidebar';
 
@@ -38,6 +38,8 @@ export default function BrowseMotorcycles() {
   const navigate = useNavigate();
   const [fleet, setFleet] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState('default');
 
   useEffect(() => {
     const stored = JSON.parse(localStorage.getItem('fleetData'));
@@ -69,10 +71,27 @@ export default function BrowseMotorcycles() {
 
   const categories = ['All', 'Scooter', 'Maxi-Scooter', 'Sport', 'Motorcycles', 'Adventure Scooter'];
 
-  const filteredFleet = fleet.filter((bike) => {
-    if (selectedCategory === 'All') return true;
-    return bike.category?.toLowerCase() === selectedCategory.toLowerCase();
-  });
+  const filteredFleet = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
+    return fleet
+      .filter((bike) => {
+        const matchesCat =
+          selectedCategory === 'All' ||
+          bike.category?.toLowerCase() === selectedCategory.toLowerCase();
+        if (!matchesCat) return false;
+        if (!q) return true;
+
+        return [bike.name, bike.plateNumber, bike.category, bike.power, bike.status]
+          .filter(Boolean)
+          .some((val) => String(val).toLowerCase().includes(q));
+      })
+      .sort((a, b) => {
+        if (sortBy === 'price_asc') return a.price - b.price;
+        if (sortBy === 'price_desc') return b.price - a.price;
+        return 0;
+      });
+  }, [fleet, selectedCategory, searchQuery, sortBy]);
 
   const handleBookNow = (bike) => {
     localStorage.setItem('selectedBikeToBook', JSON.stringify(bike));
@@ -83,18 +102,52 @@ export default function BrowseMotorcycles() {
     <div className="min-h-screen bg-slate-100 flex flex-col md:flex-row font-sans">
       <CustomerSidebar />
 
-      {/* pb-24 prevents bottom-nav overlap on mobile devices */}
       <main className="flex-1 px-4 pt-5 pb-24 sm:p-6 md:p-8 overflow-y-auto">
-        <header className="mb-5 sm:mb-6">
-          <h1 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">
-            Browse Motorcycle
-          </h1>
-          <p className="text-slate-500 text-xs font-semibold mt-1">
-            Find your ride for Catarman
-          </p>
+        <header className="mb-5 sm:mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <h1 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">
+              Browse Motorcycle
+            </h1>
+            <p className="text-slate-500 text-xs font-semibold mt-1">
+              Find your ride for Catarman
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-64">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search model, plate, cc..."
+                aria-label="Search motorcycles"
+                className="w-full min-h-[40px] pl-3.5 pr-8 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear motorcycle search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              aria-label="Sort motorcycles by rate"
+              className="min-h-[40px] px-3 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="default">Sort: Featured</option>
+              <option value="price_asc">Rate: Low to High</option>
+              <option value="price_desc">Rate: High to Low</option>
+            </select>
+          </div>
         </header>
 
-        {/* Horizontal swipeable category bar on mobile, wrapping on desktop */}
         <div
           role="tablist"
           aria-label="Motorcycle categories"
@@ -122,7 +175,7 @@ export default function BrowseMotorcycles() {
 
         {filteredFleet.length === 0 ? (
           <div className="bg-white rounded-3xl p-10 sm:p-12 text-center text-slate-400 text-xs font-semibold border border-slate-200 max-w-4xl">
-            No motorcycles found in this category.
+            No motorcycles found matching your search or category.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 max-w-6xl">
