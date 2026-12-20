@@ -96,12 +96,17 @@ export default function CustomerDashboard() {
     fetchCustomerDashboardData();
   }, []);
 
+  const fleetByName = useMemo(() => {
+    const map = new Map();
+    fleet.forEach((b) => {
+      if (b.name) map.set(b.name.toLowerCase(), b.plateNumber || 'N/A');
+    });
+    return map;
+  }, [fleet]);
+
   const getPlateNumber = (item) => {
     if (item.plateNumber) return item.plateNumber;
-    const matchedBike = fleet.find(
-      (b) => b.name?.toLowerCase() === item.motorcycle?.toLowerCase()
-    );
-    return matchedBike?.plateNumber || 'N/A';
+    return fleetByName.get(item.motorcycle?.toLowerCase()) || 'N/A';
   };
 
   const filteredReservations = useMemo(() => {
@@ -109,12 +114,13 @@ export default function CustomerDashboard() {
     if (!q) return reservations;
 
     return reservations.filter((item) => {
-      const plate = getPlateNumber(item);
+      const plate =
+        item.plateNumber || fleetByName.get(item.motorcycle?.toLowerCase()) || 'N/A';
       return [item.referenceNo, item.id, item.motorcycle, plate, item.status]
         .filter(Boolean)
         .some((val) => String(val).toLowerCase().includes(q));
     });
-  }, [reservations, fleet, searchQuery]);
+  }, [reservations, fleetByName, searchQuery]);
 
   const activeRentalsCount = reservations.filter(
     (r) => r.status === 'Rented' || r.status === 'Active'
