@@ -15,6 +15,33 @@ const RESERVATION_FEE = 150;
 const SECURITY_DEPOSIT = 500;
 const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 
+const formatTime12h = (hhmm) => {
+  if (!hhmm) return '';
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  if (Number.isNaN(h)) return hhmm;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${mStr || '00'} ${period}`;
+};
+
+const readFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
+const extractLikelyNameFromOcr = (text) => {
+  const lines = (text || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 4 && /[A-Za-z]{2,}/.test(l));
+  const ignored = /(republic|philippines|driver|license|identification|land|transportation|birth|address|nationality|republic of)/i;
+  return lines.find((l) => !ignored.test(l)) || '';
+};
+
 const normalizeBike = (bike, idx = 0) => {
   const fallback = DEFAULT_FLEET[idx % DEFAULT_FLEET.length];
   return {
@@ -50,11 +77,23 @@ export default function MakeReservation() {
   const [returnDate, setReturnDate] = useState('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [pickupTime, setPickupTime] = useState('10:00 AM');
-  const [returnTime, setReturnTime] = useState('10:00 AM');
+  const [pickupTime, setPickupTime] = useState('10:00');
+  const [returnTime, setReturnTime] = useState('10:00');
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [gcashRefNumber, setGcashRefNumber] = useState('');
   const [gcashSenderNumber, setGcashSenderNumber] = useState('');
+  const [gcashScreenshot, setGcashScreenshot] = useState('');
+  const [gcashScreenshotName, setGcashScreenshotName] = useState('');
+
+  // ID + OCR state
+  const [idType, setIdType] = useState("Driver's License");
+  const [idImage, setIdImage] = useState('');
+  const [idImageName, setIdImageName] = useState('');
+  const [ocrText, setOcrText] = useState('');
+  const [ocrDetectedName, setOcrDetectedName] = useState('');
+  const [isScanningOcr, setIsScanningOcr] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState('');
+
   const [notes, setNotes] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -109,6 +148,52 @@ export default function MakeReservation() {
     fetchLatestFleet();
   }, []);
 
+  const handleGcashUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setGcashScreenshot(dataUrl);
+      setGcashScreenshotName(file.name);
+    } catch {
+      setErrorMessage('Could not read GCash screenshot file.');
+    }
+  };
+
+  const handleIdUploadAndOcr = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMessage('');
+    setOcrStatus('');
+    setOcrText('');
+    setOcrDetectedName('');
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setIdImage(dataUrl);
+      setIdImageName(file.name);
+
+      setIsScanningOcr(true);
+      setOcrStatus('Scanning ID with OCR...');
+
+      const { createWorker } = await import('tesseract.js');
+      const worker = await createWorker('eng');
+      const { data } = await worker.recognize(dataUrl);
+      await worker.terminate();
+
+      const cleaned = (data?.text || '').trim();
+      setOcrText(cleaned);
+      const guessedName = extractLikelyNameFromOcr(cleaned);
+      setOcrDetectedName(guessedName);
+      setOcrStatus(cleaned ? 'ID scanned successfully.' : 'No clear text detected; enter details manually.');
+    } catch (err) {
+      console.warn('OCR scan failed:', err);
+      setOcrStatus('OCR unavailable in this environment; ID image is still attached.');
+    } finally {
+      setIsScanningOcr(false);
+    }
+  };
+
   const calculatePricing = () => {
     const dailyRate = Number(selectedBike?.price ?? selectedBike?.daily_rate) || 450;
     let days = 1;
@@ -142,6 +227,8 @@ export default function MakeReservation() {
       paymentMethod === 'GCash' ? 'Pending Verification' : 'Cash on Pickup';
     const customerEmail = user?.email || 'customer@gmail.com';
     const resolvedName = fullName || user?.fullName || 'Customer';
+    const formattedPickupTime = formatTime12h(pickupTime);
+    const formattedReturnTime = formatTime12h(returnTime);
 
     const newReservation = {
       id: reservationId,
@@ -151,8 +238,20 @@ export default function MakeReservation() {
       gcash_ref_number: cleanGcashRef,
       gcashSenderNumber: cleanSenderNumber,
       gcash_sender_number: cleanSenderNumber,
+      gcashScreenshot: paymentMethod === 'GCash' ? gcashScreenshot : '',
+      gcashScreenshotName: paymentMethod === 'GCash' ? gcashScreenshotName : '',
       paymentVerificationStatus,
       payment_verification_status: paymentVerificationStatus,
+      riderDetails: {
+        fullName: resolvedName,
+        email: customerEmail,
+        phone,
+        idType,
+        idImage,
+        idImageName,
+        ocrText,
+        ocrDetectedName,
+      },
       customerName: resolvedName,
       customer_name: resolvedName,
       email: customerEmail,
@@ -166,10 +265,10 @@ export default function MakeReservation() {
       pickup_date: pickupDate,
       returnDate,
       return_date: returnDate,
-      pickupTime,
-      pickup_time: pickupTime,
-      returnTime,
-      return_time: returnTime,
+      pickupTime: formattedPickupTime,
+      pickup_time: formattedPickupTime,
+      returnTime: formattedReturnTime,
+      return_time: formattedReturnTime,
       paymentMethod,
       payment_method: paymentMethod,
       dailyRate,
@@ -302,8 +401,6 @@ export default function MakeReservation() {
                 <p className="text-xs text-slate-500 mt-2 leading-relaxed">
                   Your reservation is now{' '}
                   <span className="font-extrabold text-amber-500">Pending</span> and awaiting admin approval.
-                  <br />
-                  You&apos;ll be notified once your reservation is confirmed.
                 </p>
               </div>
               <div className="bg-slate-50 p-4 sm:p-6 rounded-2xl border border-slate-200 space-y-2.5 text-xs text-left">
@@ -325,24 +422,14 @@ export default function MakeReservation() {
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-400 font-semibold">Pickup</span>
-                  <span className="font-bold text-slate-800 text-right">{submittedData?.pickupDate}</span>
+                  <span className="font-bold text-slate-800 text-right">
+                    {submittedData?.pickupDate} · {submittedData?.pickupTime}
+                  </span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-400 font-semibold">Return</span>
-                  <span className="font-bold text-slate-800 text-right">{submittedData?.returnDate}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400 font-semibold">Rental Subtotal</span>
-                  <span className="font-bold text-slate-800">₱ {(submittedData?.rentalSubtotal || 0).toLocaleString()}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400 font-semibold">Reservation Fee</span>
-                  <span className="font-bold text-slate-800">₱ {(submittedData?.reservationFee || RESERVATION_FEE).toLocaleString()}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400 font-semibold">Refundable Security Deposit</span>
-                  <span className="font-bold text-teal-600">
-                    ₱ {(submittedData?.securityDeposit || SECURITY_DEPOSIT).toLocaleString()} ({submittedData?.depositStatus || 'Held'})
+                  <span className="font-bold text-slate-800 text-right">
+                    {submittedData?.returnDate} · {submittedData?.returnTime}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2 pt-2.5 border-t border-slate-200">
@@ -362,7 +449,6 @@ export default function MakeReservation() {
             </div>
           ) : (
             <>
-              {/* Stepper */}
               <div className="flex items-center justify-between mb-6 sm:mb-8 pb-2 overflow-x-auto gap-2 text-[11px] sm:text-xs font-bold text-slate-400 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {stepsList.map((s, idx) => {
                   const isDone = step > s.num;
@@ -431,14 +517,8 @@ export default function MakeReservation() {
                               <p className="text-[11px] text-slate-400 capitalize truncate mt-0.5">
                                 {bike.category} · {bike.power}
                               </p>
-                              {!isAvailable && (
-                                <span className="inline-block mt-1 bg-amber-100 text-amber-700 text-[10px] font-extrabold px-2 py-0.5 rounded-full">
-                                  {bike.status}
-                                </span>
-                              )}
                             </div>
                           </div>
-
                           <div className="flex items-center gap-2.5 sm:gap-4 flex-shrink-0">
                             <div className="text-right">
                               <span className="font-black text-indigo-600 text-sm">₱{bike.price}</span>
@@ -456,7 +536,6 @@ export default function MakeReservation() {
                       );
                     })}
                   </div>
-
                   <div className="mt-6 sm:mt-8 pt-4 border-t border-slate-100 flex justify-end">
                     <button
                       type="button"
@@ -471,23 +550,6 @@ export default function MakeReservation() {
 
               {step === 2 && (
                 <div>
-                  <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex items-center gap-3.5 mb-5 sm:mb-6">
-                    <img
-                      src={selectedBike?.image || '/motorcycles/honda-click-160.jpg'}
-                      alt={selectedBike?.name || ''}
-                      className="w-14 h-10 object-contain flex-shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-bold text-slate-800 text-sm truncate">{selectedBike?.name}</h3>
-                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-600 border border-indigo-100 text-[10px] font-extrabold">
-                          Plate: {selectedBike?.plateNumber || 'N/A'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400 font-bold mt-0.5">₱{selectedBike?.price}/day</p>
-                    </div>
-                  </div>
-
                   <h3 className="font-extrabold text-slate-800 text-sm mb-4">Choose Your Dates</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5 sm:mb-6">
                     <div>
@@ -513,26 +575,6 @@ export default function MakeReservation() {
                       />
                     </div>
                   </div>
-
-                  {pickupDate && returnDate ? (
-                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 p-4 rounded-2xl text-xs mb-6 space-y-1.5">
-                      <div className="flex items-center gap-2 font-bold">
-                        <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center text-xs flex-shrink-0">
-                          ✓
-                        </span>
-                        <span>Motorcycle is available for {days} day(s)!</span>
-                      </div>
-                      <p className="text-[11px] text-emerald-800 pl-7">
-                        Rental: ₱{rentalSubtotal.toLocaleString()} + Reservation Fee: ₱{reservationFee.toLocaleString()} + Refundable Deposit: ₱{securityDeposit.toLocaleString()} ={' '}
-                        <span className="font-black">₱{total.toLocaleString()} total</span>
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-2xl text-xs font-bold mb-6">
-                      Please select both pickup and return dates to check availability (includes ₱{reservationFee} reservation fee &amp; ₱{securityDeposit} refundable security deposit).
-                    </div>
-                  )}
-
                   <div className="mt-6 sm:mt-8 pt-4 border-t border-slate-100 flex flex-col-reverse sm:flex-row justify-between gap-3">
                     <button
                       type="button"
@@ -577,24 +619,95 @@ export default function MakeReservation() {
                       />
                     </div>
                     <div>
-                      <label className="block uppercase text-[10px] text-slate-400 mb-1.5">Pickup Time</label>
+                      <label className="block uppercase text-[10px] text-slate-400 mb-1.5">
+                        Pickup Time ({formatTime12h(pickupTime)})
+                      </label>
                       <input
-                        type="text"
+                        type="time"
+                        step="900"
                         value={pickupTime}
                         onChange={(e) => setPickupTime(e.target.value)}
                         className="w-full min-h-[44px] px-4 py-3 rounded-xl border border-slate-200 bg-white font-normal"
                       />
                     </div>
                     <div>
-                      <label className="block uppercase text-[10px] text-slate-400 mb-1.5">Return Time</label>
+                      <label className="block uppercase text-[10px] text-slate-400 mb-1.5">
+                        Return Time ({formatTime12h(returnTime)})
+                      </label>
                       <input
-                        type="text"
+                        type="time"
+                        step="900"
                         value={returnTime}
                         onChange={(e) => setReturnTime(e.target.value)}
                         className="w-full min-h-[44px] px-4 py-3 rounded-xl border border-slate-200 bg-white font-normal"
                       />
                     </div>
                   </div>
+
+                  {/* Valid ID + OCR Scanner */}
+                  <div className="mb-4 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-800 uppercase text-[10px]">
+                        Rider Valid ID &amp; OCR Scanner
+                      </span>
+                      <select
+                        value={idType}
+                        onChange={(e) => setIdType(e.target.value)}
+                        className="min-h-[36px] px-3 py-1 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                      >
+                        <option value="Driver's License">Driver&apos;s License</option>
+                        <option value="National ID (PhilSys)">National ID (PhilSys)</option>
+                        <option value="UMID">UMID</option>
+                        <option value="Passport">Passport</option>
+                      </select>
+                    </div>
+
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleIdUploadAndOcr}
+                      className="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"
+                    />
+
+                    {ocrStatus && (
+                      <p className="text-[11px] font-semibold text-indigo-700">
+                        {isScanningOcr ? '⏳ ' : '📄 '}
+                        {ocrStatus}
+                      </p>
+                    )}
+
+                    {idImage && (
+                      <div className="flex flex-col sm:flex-row gap-3 items-start">
+                        <img
+                          src={idImage}
+                          alt="Uploaded Valid ID"
+                          className="w-32 h-20 object-cover rounded-xl border border-slate-200 bg-white"
+                        />
+                        <div className="flex-1 space-y-1.5">
+                          {ocrDetectedName && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] text-slate-600">
+                                Detected: <strong className="text-slate-900">{ocrDetectedName}</strong>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setFullName(ocrDetectedName)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"
+                              >
+                                Use Name
+                              </button>
+                            </div>
+                          )}
+                          {ocrText && (
+                            <pre className="max-h-24 overflow-y-auto p-2 rounded-lg bg-white border border-slate-200 text-[10px] text-slate-600 whitespace-pre-wrap">
+                              {ocrText}
+                            </pre>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="mb-4 text-xs font-bold text-slate-700">
                     <label className="block uppercase text-[10px] text-slate-400 mb-1.5">Payment Method</label>
                     <select
@@ -611,7 +724,7 @@ export default function MakeReservation() {
                     <div className="mb-4 p-4 rounded-2xl bg-sky-50/70 border border-sky-200 space-y-3 text-xs">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                         <span className="font-extrabold text-sky-900 uppercase text-[10px]">
-                          GCash Two-Way Reference Verification
+                          GCash Payment Verification
                         </span>
                         <span className="text-[11px] text-sky-700 font-semibold">
                           Send ₱{total.toLocaleString()} to CatarmanMoto GCash: 0917-555-0194
@@ -644,6 +757,25 @@ export default function MakeReservation() {
                             className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-normal text-slate-800"
                           />
                         </div>
+                      </div>
+
+                      <div>
+                        <label className="block uppercase text-[10px] text-slate-500 font-bold mb-1">
+                          GCash Receipt Screenshot
+                        </label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleGcashUpload}
+                          className="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-sky-100 file:text-sky-800 hover:file:bg-sky-200"
+                        />
+                        {gcashScreenshot && (
+                          <img
+                            src={gcashScreenshot}
+                            alt="GCash Receipt Preview"
+                            className="mt-2 w-36 h-24 object-cover rounded-xl border border-sky-200 bg-white"
+                          />
+                        )}
                       </div>
                     </div>
                   )}
@@ -684,73 +816,37 @@ export default function MakeReservation() {
                 <div>
                   <h3 className="font-extrabold text-slate-800 text-sm mb-4">Review Reservation</h3>
                   <div className="bg-slate-50 p-4 sm:p-6 rounded-2xl border border-slate-200 space-y-3 text-xs mb-6">
-                    <div className="flex items-center gap-3.5 border-b border-slate-200 pb-4 mb-4">
-                      <img
-                        src={selectedBike?.image || '/motorcycles/honda-click-160.jpg'}
-                        alt={selectedBike?.name || ''}
-                        className="w-16 h-12 object-contain flex-shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <h4 className="font-bold text-slate-800 text-sm truncate">{selectedBike?.name}</h4>
-                        <p className="text-[11px] text-slate-400 capitalize truncate">
-                          Plate: <span className="font-extrabold text-indigo-600">{selectedBike?.plateNumber || 'N/A'}</span> · {selectedBike?.category} · {selectedBike?.power}
-                        </p>
-                      </div>
-                    </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-slate-500">Customer</span>
                       <span className="font-bold text-slate-800 text-right">{fullName}</span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Phone</span>
-                      <span className="font-bold text-slate-800 text-right">{phone}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Pickup Date</span>
+                      <span className="text-slate-500">Valid ID</span>
                       <span className="font-bold text-slate-800 text-right">
-                        {pickupDate} ({pickupTime})
+                        {idType} {idImageName ? `(${idImageName})` : ''}
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Return Date</span>
+                      <span className="text-slate-500">Pickup</span>
                       <span className="font-bold text-slate-800 text-right">
-                        {returnDate} ({returnTime})
+                        {pickupDate} ({formatTime12h(pickupTime)})
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Duration &amp; Rate</span>
+                      <span className="text-slate-500">Return</span>
                       <span className="font-bold text-slate-800 text-right">
-                        {days} day(s) × ₱{dailyRate}/day = ₱{rentalSubtotal.toLocaleString()}
+                        {returnDate} ({formatTime12h(returnTime)})
                       </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Reservation Fee</span>
-                      <span className="font-bold text-slate-800 text-right">₱ {reservationFee.toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Refundable Security Deposit</span>
-                      <span className="font-bold text-teal-600 text-right">₱ {securityDeposit.toLocaleString()} (Refunded upon return)</span>
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-slate-500">Payment Method</span>
                       <span className="font-bold text-indigo-600 text-right">{paymentMethod}</span>
                     </div>
-                    {paymentMethod === 'GCash' && (
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-500">GCash Reference No.</span>
-                        <span className="font-extrabold text-sky-700 text-right">{gcashRefNumber.toUpperCase()}</span>
-                      </div>
-                    )}
                     <div className="border-t border-slate-200 pt-3 flex justify-between gap-2 text-sm">
                       <span className="font-bold text-slate-800">Total Amount</span>
                       <span className="font-black text-indigo-600">₱ {total.toLocaleString()}</span>
                     </div>
                   </div>
-
-                  <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-xl text-xs font-bold mb-6">
-                    ⚠️ After submission, your reservation is Pending until an admin approves it. Your ₱{securityDeposit} security deposit is refunded once the motorcycle is returned in good condition.
-                  </div>
-
                   <div className="mt-6 sm:mt-8 pt-4 border-t border-slate-100 flex flex-col-reverse sm:flex-row justify-between gap-3">
                     <button
                       type="button"
