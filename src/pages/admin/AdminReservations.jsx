@@ -10,26 +10,40 @@ const normalizeReservation = (r) => {
     parseInt((r.amount || '0').replace(/[^0-9]/g, ''), 10) ??
     0;
 
+  const gcashScreenshot =
+    r.gcashScreenshot || r.gcash_screenshot || r.receiptImage || '';
+  const idImage =
+    r.riderDetails?.idImage ||
+    r.riderDetails?.id_image ||
+    r.idImage ||
+    r.id_image ||
+    '';
+
   return {
     ...r,
     id: r.id,
     systemRef: r.systemRef || r.system_ref || '',
     gcashRefNumber: r.gcashRefNumber || r.gcash_ref_number || '',
-    gcashScreenshot: r.gcashScreenshot || '',
+    gcashScreenshot,
+    idImage,
     paymentVerificationStatus:
       r.paymentVerificationStatus ||
       r.payment_verification_status ||
       ((r.paymentMethod || r.payment_method) === 'GCash'
         ? 'Pending Verification'
         : 'Cash on Pickup'),
-    riderDetails: r.riderDetails || {
-      fullName: r.customerName || r.customer_name || 'Customer',
-      email: r.email || r.customer_email || '',
-      phone: r.phone || '',
-      idType: 'Not provided',
-      idImage: '',
-      ocrText: '',
-      ocrDetectedName: '',
+    riderDetails: {
+      fullName:
+        r.riderDetails?.fullName ||
+        r.customerName ||
+        r.customer_name ||
+        'Customer',
+      email: r.riderDetails?.email || r.email || r.customer_email || '',
+      phone: r.riderDetails?.phone || r.phone || '',
+      idType: r.riderDetails?.idType || r.idType || r.id_type || 'Not provided',
+      idImage,
+      ocrText: r.riderDetails?.ocrText || r.ocrText || '',
+      ocrDetectedName: r.riderDetails?.ocrDetectedName || r.ocrDetectedName || '',
     },
     customerName: r.customerName || r.customer_name || 'Customer',
     phone: r.phone || '',

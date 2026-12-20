@@ -33,6 +33,33 @@ const readFileAsDataUrl = (file) =>
     reader.readAsDataURL(file);
   });
 
+const compressImageFile = async (file, maxDimension = 1024, quality = 0.72) => {
+  const rawDataUrl = await readFileAsDataUrl(file);
+  if (typeof document === 'undefined') return rawDataUrl;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxDimension / Math.max(img.width || 1, img.height || 1));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+};
+
 const extractLikelyNameFromOcr = (text) => {
   const lines = (text || '')
     .split('\n')
@@ -151,9 +178,10 @@ export default function MakeReservation() {
   const handleGcashUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setErrorMessage('');
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setGcashScreenshot(dataUrl);
+      const compressedDataUrl = await compressImageFile(file, 1024, 0.72);
+      setGcashScreenshot(compressedDataUrl);
       setGcashScreenshotName(file.name);
     } catch {
       setErrorMessage('Could not read GCash screenshot file.');
@@ -169,8 +197,8 @@ export default function MakeReservation() {
     setOcrDetectedName('');
 
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setIdImage(dataUrl);
+      const compressedDataUrl = await compressImageFile(file, 1280, 0.78);
+      setIdImage(compressedDataUrl);
       setIdImageName(file.name);
 
       setIsScanningOcr(true);
@@ -178,7 +206,7 @@ export default function MakeReservation() {
 
       const { createWorker } = await import('tesseract.js');
       const worker = await createWorker('eng');
-      const { data } = await worker.recognize(dataUrl);
+      const { data } = await worker.recognize(compressedDataUrl);
       await worker.terminate();
 
       const cleaned = (data?.text || '').trim();
@@ -229,6 +257,7 @@ export default function MakeReservation() {
     const resolvedName = fullName || user?.fullName || 'Customer';
     const formattedPickupTime = formatTime12h(pickupTime);
     const formattedReturnTime = formatTime12h(returnTime);
+    const finalGcashScreenshot = paymentMethod === 'GCash' ? gcashScreenshot : '';
 
     const newReservation = {
       id: reservationId,
@@ -238,8 +267,11 @@ export default function MakeReservation() {
       gcash_ref_number: cleanGcashRef,
       gcashSenderNumber: cleanSenderNumber,
       gcash_sender_number: cleanSenderNumber,
-      gcashScreenshot: paymentMethod === 'GCash' ? gcashScreenshot : '',
+      gcashScreenshot: finalGcashScreenshot,
+      gcash_screenshot: finalGcashScreenshot,
       gcashScreenshotName: paymentMethod === 'GCash' ? gcashScreenshotName : '',
+      idImage,
+      id_image: idImage,
       paymentVerificationStatus,
       payment_verification_status: paymentVerificationStatus,
       riderDetails: {
@@ -248,6 +280,7 @@ export default function MakeReservation() {
         phone,
         idType,
         idImage,
+        id_image: idImage,
         idImageName,
         ocrText,
         ocrDetectedName,
@@ -292,7 +325,31 @@ export default function MakeReservation() {
     };
 
     const existing = JSON.parse(localStorage.getItem('adminReservations') || '[]');
-    localStorage.setItem('adminReservations', JSON.stringify([newReservation, ...existing]));
+    try {
+      localStorage.setItem('adminReservations', JSON.stringify([newReservation, ...existing]));
+    } catch (err) {
+      console.warn('localStorage quota reached with images; saving lightweight fallback:', err);
+      const lightweightReservation = {
+        ...newReservation,
+        gcashScreenshot: '',
+        gcash_screenshot: '',
+        idImage: '',
+        id_image: '',
+        riderDetails: {
+          ...newReservation.riderDetails,
+          idImage: '',
+          id_image: '',
+        },
+      };
+      try {
+        localStorage.setItem(
+          'adminReservations',
+          JSON.stringify([lightweightReservation, ...existing])
+        );
+      } catch {
+        // Ignore if localStorage is completely full
+      }
+    }
 
     const storedUser = JSON.parse(localStorage.getItem('currentUser') || 'null');
     const authToken =

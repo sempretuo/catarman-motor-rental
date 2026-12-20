@@ -194,6 +194,14 @@ async function ensureBillingAndReturnTables() {
       await pool.query(`ALTER TABLE rental_returns ${colDef}`).catch(() => {});
     }
 
+    const reservationImageColumns = [
+      'ADD COLUMN IF NOT EXISTS gcash_screenshot LONGTEXT NULL',
+      'ADD COLUMN IF NOT EXISTS id_image LONGTEXT NULL',
+    ];
+    for (const colDef of reservationImageColumns) {
+      await pool.query(`ALTER TABLE reservations ${colDef}`).catch(() => {});
+    }
+
     await pool.query(`
       CREATE TABLE IF NOT EXISTS reporting (
         report_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -606,15 +614,20 @@ app.delete('/api/motorcycles/:id', async (req, res) => {
 app.post('/api/reservations', verifyToken, async (req, res) => {
   try {
     const r = req.body;
+    const gcashScreenshot =
+      r.gcashScreenshot ?? r.gcash_screenshot ?? r.receiptImage ?? null;
+    const idImage =
+      r.idImage ?? r.id_image ?? r.riderDetails?.idImage ?? r.riderDetails?.id_image ?? null;
+
     await pool.query(
       `INSERT INTO reservations (
         id, customer_name, email, phone, motorcycle_name, plate_number,
         pickup_date, return_date, pickup_time, return_time, days, daily_rate,
         rental_subtotal, reservation_fee, security_deposit, total_amount,
         deposit_status, refund_amount, payment_method, system_ref,
-        gcash_ref_number, gcash_sender_number, payment_verification_status,
-        status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        gcash_ref_number, gcash_sender_number, gcash_screenshot, id_image,
+        payment_verification_status, status, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         r.id,
         r.customerName || r.customer_name,
@@ -638,6 +651,8 @@ app.post('/api/reservations', verifyToken, async (req, res) => {
         r.systemRef || r.system_ref,
         r.gcashRefNumber || r.gcash_ref_number,
         r.gcashSenderNumber || r.gcash_sender_number || null,
+        gcashScreenshot,
+        idImage,
         r.paymentVerificationStatus || r.payment_verification_status,
         r.status || 'Pending',
         r.notes || '',
